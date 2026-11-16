@@ -8,10 +8,10 @@ const STANDARD = [40, 45, 50, 55, 59, 64]; // E2 A2 D3 G3 B3 E4
 
 // Chord-quality spellings, longest first so "maj7" wins over "m".
 const QUALITIES = [
-  ['m7b5', 'm7b5'], ['m7-5', 'm7b5'], ['ø', 'm7b5'], ['dim7', 'dim7'], ['°7', 'dim7'], ['maj9', 'maj7'], ['maj7', 'maj7'], ['M7', 'maj7'], ['Δ', 'maj7'],
+  ['m7b5', 'm7b5'], ['m7-5', 'm7b5'], ['ø', 'm7b5'], ['dim7', 'dim7'], ['°7', 'dim7'], ['maj9', 'maj7'], ['maj7', 'maj7'], ['M7', 'maj7'], ['Δ', 'maj7'], ['maj', 'maj'],
   ['7sus4', '7sus4'], ['add9', 'add9'], ['add2', 'add9'], ['sus2', 'sus2'], ['sus4', 'sus4'], ['sus', 'sus4'],
   ['min7', 'm7'], ['m7', 'm7'], ['-7', 'm7'], ['m6', 'm6'], ['m9', 'm7'], ['min', 'm'], ['m', 'm'], ['-', 'm'],
-  ['dim', 'dim'], ['°', 'dim'], ['aug', 'aug'], ['+', 'aug'], ['13', '7'], ['11', '7'], ['9', '9'], ['7', '7'], ['6', '6'], ['5', '5'], ['maj', 'maj'],
+  ['dim', 'dim'], ['°', 'dim'], ['aug', 'aug'], ['+', 'aug'], ['13', '7'], ['11', '7'], ['9', '9'], ['7', '7'], ['6', '6'], ['5', '5'],
 ];
 
 /** Parses names like "F#m7", "Bbmaj7", "C/G", "Asus2". Returns { root, quality, bass } (pitch classes) or null. */

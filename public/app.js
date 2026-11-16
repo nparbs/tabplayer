@@ -508,7 +508,14 @@ async function loadSongsterr(input, revision = null, { tab = targetTab(), useSav
 
 async function loadFile(file, tab = targetTab()) {
   beginLoad(tab, `Opening ${file.name}…`);
-  loadBytes(tab, new Uint8Array(await file.arrayBuffer()), file.name);
+  let bytes;
+  try {
+    bytes = new Uint8Array(await file.arrayBuffer());
+  } catch (e) {
+    failLoad(tab, `Could not read ${file.name}: ${e.message || 'file unreadable'}`);
+    return;
+  }
+  loadBytes(tab, bytes, file.name);
 }
 
 /** Loads a .gp the server made from the Songsterr bookmarklet (opened via ?gp=<id>). */

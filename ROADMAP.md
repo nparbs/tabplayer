@@ -95,3 +95,13 @@ Guitar Pro is an editor. alphaTab is a renderer/player, so `public/editor.js` ed
 - A bookmarklet-imported song opens as a plain `.gp` file, so it has no revision picker or YouTube
   sync (those still need the direct Songsterr fetch).
 - Lyrics are intentionally not imported.
+
+## Code review (2026-11-15)
+
+A short, partial read of the code (mostly server and network paths), not a full audit.
+Fixes are in the code but were not yet committed or shipped when this was written.
+
+- [x] Chords spelled with a bare `maj` ("Cmaj", "Gmaj13") matched the `m` entry first and got minor fingerings. `maj` now sits before the minor spellings in `public/chords.js`.
+- [x] Opening a file that could not be read left the tab stuck on its loading message. `loadFile` in `public/app.js` now reports the failure.
+- [ ] `public/youtube.js` `start()`: if the player errors while being created, the broken player is reused on the next start instead of being rebuilt. Low confidence that it matters.
+- [ ] `test/convert.test.mjs` calls the real Songsterr API and fails with a 403 when Songsterr blocks the request, so it is not a reliable check.
