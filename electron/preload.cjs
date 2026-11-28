@@ -7,4 +7,8 @@ contextBridge.exposeInMainWorld('tabplayerDesktop', {
     ipcRenderer.on('open-file', (_e, file) => callback(file));
     ipcRenderer.invoke('renderer-ready'); // files waiting from startup are sent now
   },
+  /** Opens a native directory picker and resolves to the chosen folder path, or null if cancelled. */
+  pickTabFolder() {
+    return ipcRenderer.invoke('pick-tab-folder');
+  },
 });

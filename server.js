@@ -5,6 +5,7 @@ import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import * as alphaTab from '@coderline/alphatab';
 import { parseSongsterrUrl, normalizeVideos, normalizeSearchResults, songsterrToScore } from './public/songsterr.js';
+import { LocalTabIndex } from './local-tabs.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 5173;
@@ -110,6 +111,9 @@ export async function searchSongs(query, { from = 0, size = 20, fetchImpl = fetc
   const params = new URLSearchParams({ pattern: q.slice(0, 200), size: String(Math.min(50, Math.max(1, size | 0))) });
   if (from > 0) params.set('from', String(from | 0));
   const r = await request(`${API}/songs?${params}`, fetchImpl);
+  if (r.status === 403 || r.status === 451) {
+    throw fail('Songsterr declined automated search (HTTP 403). Search on songsterr.com in your browser instead.', 403);
+  }
   if (!r.ok) throw fail(`Songsterr search failed (HTTP ${r.status}). Try again later.`, 502);
   const raw = await r.json();
   const count = Array.isArray(raw) ? raw.length : 0;
@@ -126,6 +130,8 @@ export const SOUNDFONTS = {
 // (served on the welcome screen) reads the tab JSON in the user's own Songsterr session and POSTs
 // it here; we convert it to a Guitar Pro 7 file, save it, and the app loads it with ?gp=<id>.
 const CONVERTED_DIR = process.env.TABPLAYER_CONVERTED_DIR || path.join(__dirname, 'cache', 'converted');
+const CONFIG_DIR = process.env.TABPLAYER_CONFIG_DIR || path.join(__dirname, 'cache');
+export const localIndex = new LocalTabIndex({ convertedDir: CONVERTED_DIR, configDir: CONFIG_DIR, alphaTab });
 
 /** Builds the Songsterr song into a .gp file on disk and returns how to load it. */
 export function convertSongsterr(meta, tracks) {
@@ -142,6 +148,7 @@ export function convertSongsterr(meta, tracks) {
   }
   fs.mkdirSync(CONVERTED_DIR, { recursive: true });
   fs.writeFileSync(path.join(CONVERTED_DIR, `${id}.gp`), Buffer.from(bytes));
+  localIndex.invalidate();
   return { id, title: meta.title || '', artist: meta.artist || '', bytes: bytes.length };
 }
 
@@ -250,6 +257,48 @@ app.get('/api/gp/:id', (req, res) => {
   const file = path.join(CONVERTED_DIR, `${req.params.id}.gp`);
   if (!fs.existsSync(file)) return res.status(404).json({ error: 'That converted tab is gone. Run the Songsterr bookmarklet again.' });
   res.type('application/octet-stream').sendFile(file);
+});
+
+// Local tab library on disk (converted Songsterr .gp files + user-configured tab folders).
+app.get('/api/local/search', (req, res) => {
+  try {
+    res.json(localIndex.search(req.query.q, { limit: Number(req.query.limit) || 25 }));
+  } catch (e) {
+    res.status(e.status || 500).json({ error: e.message });
+  }
+});
+
+app.get('/api/local/file/:id', (req, res) => {
+  if (!/^[a-f0-9]{16}$/.test(req.params.id)) return res.status(400).json({ error: 'Bad file id' });
+  const file = localIndex.getFile(req.params.id);
+  if (!file) return res.status(404).json({ error: 'That local tab file could not be found. Try rescanning your tab folders.' });
+  res.set('X-TabPlayer-Filename', encodeURIComponent(file.fileName));
+  res.type('application/octet-stream').sendFile(file.fullPath);
+});
+
+app.get('/api/local/folders', (_req, res) => {
+  res.json(localIndex.status());
+});
+
+app.post('/api/local/folders', express.json(), (req, res) => {
+  try {
+    res.json(localIndex.addFolder(req.body?.path));
+  } catch (e) {
+    res.status(e.status || 500).json({ error: e.message });
+  }
+});
+
+app.delete('/api/local/folders', express.json(), (req, res) => {
+  try {
+    res.json(localIndex.removeFolder(req.body?.path));
+  } catch (e) {
+    res.status(e.status || 500).json({ error: e.message });
+  }
+});
+
+app.post('/api/local/rescan', (_req, res) => {
+  localIndex.scan({ force: true });
+  res.json(localIndex.status());
 });
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

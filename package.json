@@ -38,6 +38,7 @@
     "files": [
       "electron/**",
       "public/**",
+      "local-tabs.js",
       "server.js",
       "package.json",
       "LICENSE"

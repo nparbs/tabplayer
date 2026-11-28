@@ -1,7 +1,7 @@
-import { songsterrToScore, parseSongsterrUrl, tuningName, looksLikeSongsterrLink, songsterrUrl } from './songsterr.js';
+import { songsterrToScore, parseSongsterrUrl, tuningName, looksLikeSongsterrLink, songsterrUrl, songsterrSearchUrl } from './songsterr.js';
 import { YouTubeAudio, parseYouTubeId, barStartSeconds } from './youtube.js';
 import { songKey, clampRange, normalizeTrainer, trainerSpeed, parseStored, withLoop } from './practice.js';
-import { Library, libraryLists, staleKeys, withSaved, canOpen, serializeTabs, parseTabs, draftKey } from './library.js';
+import { Library, libraryLists, staleKeys, withSaved, canOpen, searchLibraryRecords, serializeTabs, parseTabs, draftKey } from './library.js';
 import { chordShape, shapeFromChord, chordSvg } from './chords.js';
 import { Clicker, CLICK_SOUNDS, beatsFromBars, firstBeatFrom, countInPlan, encodeWav } from './audio.js';
 import {
@@ -534,6 +534,25 @@ async function loadConvertedGp(id, tab = targetTab()) {
   }
 }
 
+/** Loads a local tab file indexed by the local server (converted cache or user tab folder). */
+async function loadLocalTab(item, tab = targetTab()) {
+  const label = item.title || item.fileName || 'local tab';
+  beginLoad(tab, `Opening ${label}…`);
+  try {
+    const res = await fetch(`/api/local/file/${encodeURIComponent(item.id)}`);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || `HTTP ${res.status}`);
+    }
+    if (tab.closed) return;
+    const headerName = res.headers.get('X-TabPlayer-Filename');
+    const fileName = headerName ? decodeURIComponent(headerName) : (item.fileName || `${label}.gp`);
+    loadBytes(tab, new Uint8Array(await res.arrayBuffer()), fileName);
+  } catch (e) {
+    failLoad(tab, `Could not open ${label}: ${e.message}`);
+  }
+}
+
 function loadBytes(tab, bytes, fileName) {
   try {
     const score = at.importer.ScoreLoader.loadScoreFromBytes(bytes, api.settings);
@@ -885,12 +904,127 @@ function librarySection(title, records, section, empty, limit = Infinity) {
     ${items || `<p class="lib-empty">${empty}</p>`}</section>`;
 }
 
+const localFolders = { folders: [], convertedCount: 0, totalCount: 0, loaded: false, adding: false, error: '' };
+
+async function refreshLocalFolders({ rescan = false } = {}) {
+  try {
+    const res = await fetch(rescan ? '/api/local/rescan' : '/api/local/folders', { method: rescan ? 'POST' : 'GET' });
+    if (!res.ok) return;
+    const data = await res.json();
+    localFolders.folders = Array.isArray(data.folders) ? data.folders : [];
+    localFolders.convertedCount = data.convertedCount || 0;
+    localFolders.totalCount = data.totalCount || 0;
+    localFolders.loaded = true;
+    localFolders.error = '';
+    renderLibrary();
+    if (rescan) setStatus(`Indexed ${localFolders.totalCount} local tab${localFolders.totalCount === 1 ? '' : 's'}.`);
+  } catch {
+    // Offline PWA without local server: leave local folders section quiet.
+  }
+}
+
+async function addLocalFolder(folderPath) {
+  const trimmed = String(folderPath ?? '').trim();
+  if (!trimmed) return;
+  try {
+    const res = await fetch('/api/local/folders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: trimmed }),
+    });
+    const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    localFolders.folders = data.folders || [];
+    localFolders.convertedCount = data.convertedCount || 0;
+    localFolders.totalCount = data.totalCount || 0;
+    localFolders.loaded = true;
+    localFolders.adding = false;
+    localFolders.error = '';
+    renderLibrary();
+    setStatus(`Added folder “${data.added}” (${localFolders.totalCount} local tab${localFolders.totalCount === 1 ? '' : 's'} indexed).`);
+    if (search.query.length >= 2 && !ui.results.classList.contains('hidden')) runSearch(search.query);
+  } catch (e) {
+    localFolders.error = e.message;
+    renderLibrary();
+    setStatus(e.message, true);
+  }
+}
+
+async function removeLocalFolder(folderPath) {
+  try {
+    const res = await fetch('/api/local/folders', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: folderPath }),
+    });
+    const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    localFolders.folders = data.folders || [];
+    localFolders.convertedCount = data.convertedCount || 0;
+    localFolders.totalCount = data.totalCount || 0;
+    localFolders.error = '';
+    renderLibrary();
+    setStatus('Removed tab folder.');
+    if (search.query.length >= 2 && !ui.results.classList.contains('hidden')) runSearch(search.query);
+  } catch (e) {
+    setStatus(e.message, true);
+  }
+}
+
+async function pickAndAddLocalFolder() {
+  if (window.tabplayerDesktop?.pickTabFolder) {
+    const chosen = await window.tabplayerDesktop.pickTabFolder();
+    if (chosen) await addLocalFolder(chosen);
+    return;
+  }
+  localFolders.adding = true;
+  localFolders.error = '';
+  openLibrary(true);
+  renderLibrary();
+  ui.libraryPanel.querySelector('#local-folder-input')?.focus();
+}
+
+function localFoldersSection() {
+  const rows = localFolders.folders.map(f => `<div class="lib-folder-row" title="${escapeHtml(f.path)}">
+    <div class="lib-text">
+      <div class="lib-title">${escapeHtml(f.name)}</div>
+      <div class="lib-sub">${escapeHtml(f.path)} <span class="badge">${f.count} tab${f.count === 1 ? '' : 's'}</span></div>
+    </div>
+    <button type="button" class="lib-folder-remove" data-remove-folder="${escapeHtml(f.path)}" title="Remove folder" aria-label="Remove folder">×</button>
+  </div>`).join('');
+  const converted = localFolders.convertedCount
+    ? `<div class="lib-sub lib-converted-note">Converted Songsterr tabs: ${localFolders.convertedCount} file${localFolders.convertedCount === 1 ? '' : 's'} (searchable)</div>`
+    : '';
+  const form = localFolders.adding ? `<form id="local-folder-form" class="lib-folder-form">
+    <input id="local-folder-input" type="text" placeholder="Path to folder with .gp / MusicXML files" autocomplete="off">
+    <button type="submit" class="mini primary">Add</button>
+    <button type="button" class="mini" data-cancel-folder>Cancel</button>
+  </form>${localFolders.error ? `<div class="lib-folder-error">${escapeHtml(localFolders.error)}</div>` : ''}` : '';
+  return `<section class="lib-section lib-folders">
+    <h4>📁 Local tab folders${localFolders.totalCount ? ` <span class="muted">${localFolders.totalCount}</span>` : ''}</h4>
+    ${rows || (localFolders.convertedCount ? '' : '<p class="lib-empty">Add a folder of .gp or MusicXML files to search them from the top bar.</p>')}
+    ${converted}
+    ${form}
+    <div class="lib-folder-actions">
+      <button type="button" class="mini" id="add-local-folder">+ Add folder</button>
+      <button type="button" class="mini" id="rescan-local-folders" title="Rescan folders for new tabs">↻ Rescan</button>
+    </div>
+  </section>`;
+}
+
 function renderLibrary() {
+  const activeInput = document.activeElement?.id === 'local-folder-input' ? document.activeElement : null;
+  const draftPath = activeInput ? activeInput.value : '';
   const { favorites, saved, recent } = libraryLists([...lib.records.values()]);
   ui.libraryPanel.innerHTML =
     librarySection('★ Favourites', favorites, 'favorites', 'Star a song (F) to keep it here.') +
     librarySection('💾 Saved', saved, 'saved', 'Saved songs open without an internet connection.') +
-    librarySection('🕘 Recent', recent, 'recent', 'Songs you open show up here.');
+    librarySection('🕘 Recent', recent, 'recent', 'Songs you open show up here.') +
+    localFoldersSection();
+  if (activeInput) {
+    const next = ui.libraryPanel.querySelector('#local-folder-input');
+    if (next) { next.value = draftPath; next.focus(); }
+  }
   ui.welcomeLibrary.innerHTML = favorites.length || recent.length
     ? `<div class="welcome-lists">${favorites.length ? librarySection('★ Favourites', favorites, 'favorites', '', 6) : ''}
         ${recent.length ? librarySection('🕘 Recent', recent, 'recent', '', 6) : ''}</div>`
@@ -915,10 +1049,18 @@ function updateSongActions() {
 function openLibrary(open = ui.libraryPanel.classList.contains('hidden')) {
   ui.libraryPanel.classList.toggle('hidden', !open);
   ui.libraryBtn.setAttribute('aria-expanded', String(open));
-  if (open) ui.libraryPanel.querySelector('.lib-item')?.focus();
+  if (open) {
+    refreshLocalFolders();
+    ui.libraryPanel.querySelector('.lib-item')?.focus();
+  }
 }
 
 function onLibraryClick(e) {
+  if (e.target.closest('#add-local-folder')) { pickAndAddLocalFolder(); return; }
+  if (e.target.closest('#rescan-local-folders')) { refreshLocalFolders({ rescan: true }); return; }
+  if (e.target.closest('[data-cancel-folder]')) { localFolders.adding = false; localFolders.error = ''; renderLibrary(); return; }
+  const remFolder = e.target.closest('[data-remove-folder]');
+  if (remFolder) { removeLocalFolder(remFolder.dataset.removeFolder); return; }
   const item = e.target.closest('.lib-item');
   if (!item) return;
   const { key, section } = item.dataset;
@@ -927,6 +1069,11 @@ function onLibraryClick(e) {
   openLibrary(false);
   openFromLibrary(key, section === 'saved');
 }
+ui.libraryPanel.addEventListener('submit', e => {
+  if (e.target.id !== 'local-folder-form') return;
+  e.preventDefault();
+  addLocalFolder(e.target.querySelector('#local-folder-input')?.value);
+});
 for (const host of [ui.libraryPanel, ui.welcomeLibrary]) {
   host.addEventListener('click', onLibraryClick);
   host.addEventListener('keydown', e => {
@@ -940,7 +1087,11 @@ ui.favToggle.addEventListener('click', () => toggleFavorite());
 ui.saveToggle.addEventListener('click', () => toggleSaved());
 
 // ---------- song search ----------
-const search = { query: '', songs: [], active: -1, next: 0, hasMore: false, timer: null, seq: 0, error: '' };
+const search = {
+  query: '', library: [], local: [], songsterr: [], items: [],
+  active: -1, next: 0, hasMore: false, timer: null, seq: 0,
+  localLoading: false, songsterrLoading: false, songsterrBlocked: false, error: '',
+};
 
 function openSearch() { ui.results.classList.remove('hidden'); ui.url.setAttribute('aria-expanded', 'true'); }
 function closeSearch() {
@@ -950,24 +1101,100 @@ function closeSearch() {
   search.active = -1;
 }
 
+function dedupeLocalSongs(localSongs, libRecords) {
+  const seen = new Set();
+  for (const r of libRecords) {
+    if (r.fileName) seen.add(`f:${r.fileName.toLowerCase()}`);
+    if (r.title) seen.add(`t:${(r.title || '').toLowerCase()}|${(r.artist || '').toLowerCase()}`);
+  }
+  return localSongs.filter(s => {
+    if (s.fileName && seen.has(`f:${s.fileName.toLowerCase()}`)) return false;
+    if (s.title && seen.has(`t:${(s.title || '').toLowerCase()}|${(s.artist || '').toLowerCase()}`)) return false;
+    return true;
+  });
+}
+
 async function runSearch(query, append = false) {
   const seq = ++search.seq;
-  if (!append) Object.assign(search, { query, songs: [], active: -1, next: 0, hasMore: false });
-  search.error = '';
-  renderSearch(append ? 'Loading more…' : 'Searching…');
-  try {
-    const res = await fetch(`/api/songsterr/search?q=${encodeURIComponent(query)}&from=${search.next}`);
-    const data = await res.json().catch(() => ({ error: `Server error (HTTP ${res.status})` }));
-    if (seq !== search.seq) return; // a newer search started
-    if (!res.ok) throw new Error(data.error || res.statusText);
-    search.songs.push(...data.songs);
-    search.next = data.next;
-    search.hasMore = data.hasMore;
-  } catch (e) {
-    if (seq !== search.seq) return;
-    search.error = e.message;
+  if (append) {
+    search.songsterrLoading = true;
+    search.error = '';
+    renderSearch('Loading more…');
+    try {
+      const res = await fetch(`/api/songsterr/search?q=${encodeURIComponent(query)}&from=${search.next}`);
+      const data = await res.json().catch(() => ({ error: `Server error (HTTP ${res.status})` }));
+      if (seq !== search.seq) return;
+      if (!res.ok) {
+        if (res.status === 403) search.songsterrBlocked = true;
+        throw new Error(data.error || res.statusText);
+      }
+      search.songsterr.push(...data.songs);
+      search.next = data.next;
+      search.hasMore = data.hasMore;
+    } catch (e) {
+      if (seq !== search.seq) return;
+      search.error = e.message;
+    }
+    search.songsterrLoading = false;
+    renderSearch();
+    return;
   }
+
+  Object.assign(search, {
+    query,
+    library: searchLibraryRecords([...lib.records.values()], query, 10),
+    local: [],
+    songsterr: [],
+    items: [],
+    active: -1,
+    next: 0,
+    hasMore: false,
+    localLoading: true,
+    songsterrLoading: navigator.onLine,
+    songsterrBlocked: false,
+    error: '',
+  });
   renderSearch();
+
+  const localReq = fetch(`/api/local/search?q=${encodeURIComponent(query)}&limit=15`)
+    .then(async res => {
+      if (!res.ok) return;
+      const data = await res.json();
+      if (seq !== search.seq) return;
+      search.local = dedupeLocalSongs(Array.isArray(data.songs) ? data.songs : [], search.library);
+    })
+    .catch(() => {})
+    .finally(() => {
+      if (seq !== search.seq) return;
+      search.localLoading = false;
+      renderSearch();
+    });
+
+  const onlineReq = !navigator.onLine
+    ? Promise.resolve()
+    : fetch(`/api/songsterr/search?q=${encodeURIComponent(query)}&from=0`)
+        .then(async res => {
+          const data = await res.json().catch(() => ({ error: `Server error (HTTP ${res.status})` }));
+          if (seq !== search.seq) return;
+          if (!res.ok) {
+            if (res.status === 403) search.songsterrBlocked = true;
+            throw new Error(data.error || res.statusText);
+          }
+          search.songsterr = Array.isArray(data.songs) ? data.songs : [];
+          search.next = data.next;
+          search.hasMore = data.hasMore;
+        })
+        .catch(e => {
+          if (seq !== search.seq) return;
+          search.error = e.message;
+        })
+        .finally(() => {
+          if (seq !== search.seq) return;
+          search.songsterrLoading = false;
+          renderSearch();
+        });
+
+  await Promise.all([localReq, onlineReq]);
 }
 
 function highlight(text, query) {
@@ -984,22 +1211,91 @@ function highlight(text, query) {
 }
 
 function renderSearch(message = '') {
-  const rows = search.songs.map((s, i) => {
-    const btn = (kind, label, title) => s.tracks[kind] != null ? `<button type="button" data-track="${kind}" title="${title}">${label}</button>` : '';
-    return `<div class="search-result${i === search.active ? ' active' : ''}" role="option" id="sr-${i}" data-i="${i}" aria-selected="${i === search.active}">
-      <div class="sr-text">
-        <div class="sr-title">${highlight(s.title, search.query)}</div>
-        <div class="sr-artist">${highlight(s.artist, search.query)}${s.trackCount ? ` · ${s.trackCount} track${s.trackCount === 1 ? '' : 's'}` : ''}</div>
-      </div>
-      <div class="sr-tracks">${btn('guitar', '🎸', 'Open the guitar track')}${btn('bass', 'Bass', 'Open the bass track')}${btn('drums', '🥁', 'Open the drum track')}</div>
-    </div>`;
-  });
+  const items = [];
+  const parts = [];
+  const hasLocalGroups = search.library.length > 0 || search.local.length > 0;
+  const rowHead = i => `<div class="search-result${i === search.active ? ' active' : ''}" role="option" id="sr-${i}" data-i="${i}" aria-selected="${i === search.active}">`;
+
+  if (search.library.length) {
+    parts.push('<div class="search-group">Your library</div>');
+    for (const r of search.library) {
+      const i = items.length;
+      items.push({ kind: 'library', record: r });
+      const badges = [r.favorite ? '★' : '', r.saved ? 'Offline' : '', r.kind === 'file' ? 'File' : ''].filter(Boolean);
+      parts.push(`${rowHead(i)}
+        <div class="sr-text">
+          <div class="sr-title">${highlight(r.title || r.fileName || 'Untitled', search.query)}</div>
+          <div class="sr-artist">${highlight(r.artist || r.fileName || '', search.query)}${badges.map(b => `<span class="badge">${escapeHtml(b)}</span>`).join('')}</div>
+        </div>
+      </div>`);
+    }
+  }
+
+  if (search.local.length) {
+    parts.push('<div class="search-group">Local tabs</div>');
+    for (const s of search.local) {
+      const i = items.length;
+      items.push({ kind: 'local', song: s });
+      const tag = s.source === 'converted' ? 'Converted' : s.folder || 'Local';
+      const sub = [
+        s.artist ? highlight(s.artist, search.query) : '',
+        s.trackCount ? `${s.trackCount} track${s.trackCount === 1 ? '' : 's'}` : '',
+      ].filter(Boolean).join(' · ');
+      parts.push(`${rowHead(i)}
+        <div class="sr-text">
+          <div class="sr-title">${highlight(s.title || s.fileName, search.query)}</div>
+          <div class="sr-artist">${sub || escapeHtml(s.relPath || s.fileName)}<span class="badge">${escapeHtml(tag)}</span></div>
+        </div>
+      </div>`);
+    }
+  }
+
+  if (search.songsterr.length) {
+    if (hasLocalGroups) parts.push('<div class="search-group">Songsterr</div>');
+    for (const s of search.songsterr) {
+      const i = items.length;
+      items.push({ kind: 'songsterr', song: s });
+      const btn = (kind, label, title) => s.tracks[kind] != null ? `<button type="button" data-track="${kind}" title="${title}">${label}</button>` : '';
+      parts.push(`${rowHead(i)}
+        <div class="sr-text">
+          <div class="sr-title">${highlight(s.title, search.query)}</div>
+          <div class="sr-artist">${highlight(s.artist, search.query)}${s.trackCount ? ` · ${s.trackCount} track${s.trackCount === 1 ? '' : 's'}` : ''}</div>
+        </div>
+        <div class="sr-tracks">${btn('guitar', '🎸', 'Open the guitar track')}${btn('bass', 'Bass', 'Open the bass track')}${btn('drums', '🥁', 'Open the drum track')}</div>
+      </div>`);
+    }
+  }
+
+  search.items = items;
+  if (search.active >= items.length) search.active = -1;
+
+  const loading = search.localLoading || search.songsterrLoading;
   let foot = '';
-  if (message) foot = `<div class="search-msg">${escapeHtml(message)}</div>`;
-  else if (search.error) foot = `<div class="search-msg error">${escapeHtml(search.error)}</div>`;
-  else if (!search.songs.length) foot = `<div class="search-msg">No songs found for “${escapeHtml(search.query)}”.</div>`;
-  else if (search.hasMore) foot = '<button type="button" class="search-more">More results</button>';
-  ui.results.innerHTML = rows.join('') + foot;
+  if (message) {
+    foot = `<div class="search-msg">${escapeHtml(message)}</div>`;
+  } else if (loading && !items.length) {
+    foot = '<div class="search-msg">Searching…</div>';
+  } else if (search.hasMore && !search.songsterrLoading) {
+    foot = '<button type="button" class="search-more">More results</button>';
+  } else if (!loading && !items.length) {
+    if (search.songsterrBlocked) {
+      foot = `<div class="search-msg">No local tabs matched “${escapeHtml(search.query)}”. Songsterr blocks in-app search — search in your browser or add a local tab folder.</div>`;
+    } else if (search.error) {
+      foot = `<div class="search-msg error">${escapeHtml(search.error)}</div>`;
+    } else {
+      foot = `<div class="search-msg">No songs found for “${escapeHtml(search.query)}”.</div>`;
+    }
+  }
+
+  if (search.query.length >= 2 && (!loading || search.songsterrBlocked || !search.songsterr.length)) {
+    const extUrl = songsterrSearchUrl(search.query);
+    foot += `<div class="search-actions">
+      <a class="search-external" href="${escapeHtml(extUrl)}" target="_blank" rel="noopener">Search “${escapeHtml(search.query)}” on Songsterr ↗</a>
+      <button type="button" class="mini search-add-folder" title="Add a local folder of .gp or MusicXML tabs">+ Tab folder</button>
+    </div>`;
+  }
+
+  ui.results.innerHTML = parts.join('') + foot;
   openSearch();
 }
 
@@ -1015,13 +1311,21 @@ function setActive(i) {
 }
 
 function openResult(i, kind = null) {
-  const song = search.songs[i];
-  if (!song) return;
-  const url = songsterrUrl(song, kind ? song.tracks[kind] : null);
-  ui.url.value = url;
+  const item = search.items[i];
+  if (!item) return;
   closeSearch();
   ui.url.blur();
-  loadSongsterr(url);
+  if (item.kind === 'library') {
+    ui.url.value = item.record.kind === 'songsterr' ? item.record.input : '';
+    openFromLibrary(item.record.key, !!item.record.saved);
+  } else if (item.kind === 'local') {
+    ui.url.value = '';
+    loadLocalTab(item.song);
+  } else {
+    const url = songsterrUrl(item.song, kind ? item.song.tracks[kind] : null);
+    ui.url.value = url;
+    loadSongsterr(url);
+  }
 }
 
 ui.url.addEventListener('input', () => {
@@ -1031,8 +1335,8 @@ ui.url.addEventListener('input', () => {
   search.timer = setTimeout(() => runSearch(q), 250);
 });
 ui.url.addEventListener('keydown', e => {
-  const open = !ui.results.classList.contains('hidden') && search.songs.length > 0;
-  if (e.key === 'ArrowDown' && open) { e.preventDefault(); setActive(Math.min(search.songs.length - 1, search.active + 1)); }
+  const open = !ui.results.classList.contains('hidden') && search.items.length > 0;
+  if (e.key === 'ArrowDown' && open) { e.preventDefault(); setActive(Math.min(search.items.length - 1, search.active + 1)); }
   else if (e.key === 'ArrowUp' && open) { e.preventDefault(); setActive(Math.max(0, search.active - 1)); }
   else if (e.key === 'Escape') {
     if (!ui.results.classList.contains('hidden')) closeSearch();
@@ -1040,12 +1344,14 @@ ui.url.addEventListener('keydown', e => {
   }
 });
 ui.url.addEventListener('focus', () => {
-  if (search.songs.length && ui.url.value.trim() === search.query) renderSearch();
+  if (search.query && ui.url.value.trim() === search.query && (search.items.length || search.songsterrBlocked)) renderSearch();
 });
 document.addEventListener('mousedown', e => { if (!e.target.closest('.search-box')) closeSearch(); });
 ui.results.addEventListener('mousedown', e => e.preventDefault()); // keep focus in the input
 ui.results.addEventListener('click', e => {
   if (e.target.closest('.search-more')) { runSearch(search.query, true); return; }
+  if (e.target.closest('.search-external')) { closeSearch(); return; }
+  if (e.target.closest('.search-add-folder')) { closeSearch(); pickAndAddLocalFolder(); return; }
   const row = e.target.closest('.search-result');
   if (row) openResult(Number(row.dataset.i), e.target.closest('[data-track]')?.dataset.track);
 });
@@ -2636,7 +2942,7 @@ ui.form.addEventListener('submit', e => {
   e.preventDefault();
   const q = ui.url.value.trim();
   if (!q) return;
-  const listOpen = !ui.results.classList.contains('hidden') && search.songs.length > 0;
+  const listOpen = !ui.results.classList.contains('hidden') && search.items.length > 0;
   if (listOpen && search.active >= 0) { openResult(search.active); return; }
   if (looksLikeSongsterrLink(q) || parseSongsterrUrl(q)) { closeSearch(); loadSongsterr(q); return; }
   // Plain text: Enter opens the top hit once results for this query are showing.
@@ -2908,6 +3214,7 @@ const initialKey = initial && parseSongsterrUrl(initial) && songKey({ songId: pa
 const linked = initialKey && tabs.list.find(t => t.key === initialKey && String(t.rev ?? '') === (params.get('rev') ?? ''));
 renderTabs();
 refreshLibrary();
+refreshLocalFolders();
 if (gpId && /^\d+-\d+$/.test(gpId)) {
   setUrlParams({ gp: null }); // so a reload doesn't try to reload a converted tab that may be gone
   const tab = newTab();

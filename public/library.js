@@ -35,6 +35,38 @@ export function canOpen(record) {
   return record?.kind === 'songsterr' ? !!record.input : record?.kind === 'file' && !!record.bytes?.length;
 }
 
+/** Searches local library records (favourites, saved, recent) by title, artist or file name. */
+export function searchLibraryRecords(records, query, limit = 15) {
+  const terms = String(query ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!terms.length) return [];
+  const full = terms.join(' ');
+  const ranked = [];
+  for (const r of records) {
+    if (!canOpen(r)) continue;
+    const title = (r.title || '').toLowerCase();
+    const artist = (r.artist || '').toLowerCase();
+    const fileName = (r.fileName || '').toLowerCase();
+    const hay = `${title} ${artist} ${fileName}`;
+    let score = 0;
+    let matched = true;
+    for (const t of terms) {
+      if (!hay.includes(t)) { matched = false; break; }
+      if (title === t || artist === t) score += 20;
+      else if (title.startsWith(t) || artist.startsWith(t)) score += 12;
+      else if (title.includes(t) || artist.includes(t)) score += 8;
+      else score += 3;
+    }
+    if (!matched) continue;
+    if (title === full) score += 30;
+    else if (title.startsWith(full) || `${artist} ${title}`.startsWith(full)) score += 15;
+    if (r.favorite) score += 6;
+    if (r.saved || r.kind === 'file') score += 4;
+    ranked.push({ r, score });
+  }
+  ranked.sort((a, b) => b.score - a.score || (b.r.openedAt || 0) - (a.r.openedAt || 0));
+  return ranked.slice(0, limit).map(x => x.r);
+}
+
 const TAB_FIELDS = ['key', 'kind', 'input', 'rev', 'title', 'artist', 'selected', 'activeTrack', 'tick', 'dirty'];
 
 /** Where a tab's unsaved edits are kept: one draft per song and revision. */

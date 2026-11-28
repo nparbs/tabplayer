@@ -31,6 +31,12 @@ export function songsterrUrl(song, track = null) {
   return `https://www.songsterr.com/a/wsa/${slug}-tab-s${song.songId}${track != null ? `t${track}` : ''}`;
 }
 
+/** Builds a Songsterr web search URL to open in the user's browser. */
+export function songsterrSearchUrl(query) {
+  const q = String(query ?? '').trim();
+  return q ? `https://www.songsterr.com/?pattern=${encodeURIComponent(q)}` : 'https://www.songsterr.com/';
+}
+
 /** Trims Songsterr's search response to what the search box shows. */
 export function normalizeSearchResults(list) {
   return (Array.isArray(list) ? list : [])

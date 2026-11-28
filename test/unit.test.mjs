@@ -3,14 +3,18 @@
 // Usage: node --test test/unit.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import * as at from '@coderline/alphatab';
 import {
   songsterrToScore, parseSongsterrUrl, tuningName, playbackBarOrder, videoSyncPoints, normalizeVideos,
-  looksLikeSongsterrLink, songsterrUrl, normalizeSearchResults,
+  looksLikeSongsterrLink, songsterrUrl, songsterrSearchUrl, normalizeSearchResults,
 } from '../public/songsterr.js';
 import { fetchSongsterr, fetchRevisions, searchSongs } from '../server.js';
+import { LocalTabIndex, parseFileNameMeta, matchScore } from '../local-tabs.js';
 import { songKey, clampRange, normalizeTrainer, trainerSpeed, parseStored, withLoop } from '../public/practice.js';
-import { libraryLists, staleKeys, withSaved, canOpen, serializeTabs, parseTabs, draftKey, Library, RECENT_LIMIT } from '../public/library.js';
+import { libraryLists, staleKeys, withSaved, canOpen, searchLibraryRecords, serializeTabs, parseTabs, draftKey, Library, RECENT_LIMIT } from '../public/library.js';
 
 const M = at.model;
 const note = (fret, string, extra = {}) => ({ fret, string, ...extra });
@@ -306,7 +310,76 @@ test('searchSongs: queries Songsterr and pages', async () => {
   assert.equal(r.next, 40);
   assert.equal(r.hasMore, true);
   await assert.rejects(searchSongs('a', { fetchImpl: impl }), { status: 400 });
+  await assert.rejects(searchSongs('abc', { fetchImpl: async () => json(403, {}) }), { status: 403, message: /declined/ });
   await assert.rejects(searchSongs('abc', { fetchImpl: async () => json(503, {}) }), { status: 502, message: /search failed/ });
+  assert.equal(songsterrSearchUrl('teen spirit'), 'https://www.songsterr.com/?pattern=teen%20spirit');
+});
+
+test('local-tabs: filename parsing, ranking, indexing and folder management', () => {
+  assert.deepEqual(parseFileNameMeta('Nirvana - Smells Like Teen Spirit.gp5'), { artist: 'Nirvana', title: 'Smells Like Teen Spirit' });
+  assert.deepEqual(parseFileNameMeta('1962997-8758689.gp'), { title: '1962997-8758689', artist: '' });
+  assert.ok(matchScore({ title: 'Everlong', artist: 'Foo Fighters', fileName: 'a.gp', relPath: 'a.gp' }, ['foo', 'ever']) > 0);
+  assert.equal(matchScore({ title: 'Everlong', artist: 'Foo Fighters', fileName: 'a.gp', relPath: 'a.gp' }, ['nirvana']), 0);
+
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'tabplayer-local-'));
+  try {
+    const converted = path.join(work, 'converted');
+    const folder = path.join(work, 'my-tabs');
+    const sub = path.join(folder, 'rock');
+    fs.mkdirSync(converted, { recursive: true });
+    fs.mkdirSync(sub, { recursive: true });
+
+    const makeGp = (title, artist) => {
+      const s = songsterrToScore(at, { title, artist, revisionId: 1, tracks: [{ instrumentId: 27 }] }, [guitar([bar(fourBeats())])]);
+      return Buffer.from(new at.exporter.Gp7Exporter().export(s, new at.Settings()));
+    };
+    fs.writeFileSync(path.join(converted, '269-100.gp'), makeGp('Smells Like Teen Spirit', 'Nirvana'));
+    fs.writeFileSync(path.join(sub, 'custom-file.gp'), makeGp('Everlong', 'Foo Fighters'));
+    fs.writeFileSync(path.join(sub, 'Radiohead - Creep.gp5'), Buffer.from('not-a-valid-gp-falls-back-to-name'));
+
+    const idx = new LocalTabIndex({ convertedDir: converted, configDir: work, alphaTab: at });
+    assert.equal(idx.status().convertedCount, 1);
+    assert.equal(idx.search('teen spirit').songs[0].title, 'Smells Like Teen Spirit');
+    assert.equal(idx.search('teen spirit').songs[0].source, 'converted');
+
+    idx.addFolder(folder);
+    const status = idx.status();
+    assert.equal(status.folders.length, 1);
+    assert.equal(status.folders[0].count, 2);
+    assert.equal(status.totalCount, 3);
+
+    const hits = idx.search('foo everlong').songs;
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0].title, 'Everlong');
+    assert.equal(hits[0].trackCount, 1);
+    assert.ok(idx.getFile(hits[0].id)?.fullPath.endsWith('custom-file.gp'));
+    assert.equal(idx.search('radiohead creep').songs[0].title, 'Creep');
+    assert.equal(idx.search('radiohead creep').songs[0].artist, 'Radiohead');
+
+    // Persists folder list and metadata cache across instances.
+    const idx2 = new LocalTabIndex({ convertedDir: converted, configDir: work, alphaTab: null });
+    assert.equal(idx2.status().totalCount, 3);
+    assert.equal(idx2.search('everlong').songs[0].artist, 'Foo Fighters');
+
+    idx2.removeFolder(folder);
+    assert.equal(idx2.status().folders.length, 0);
+    assert.equal(idx2.search('everlong').songs.length, 0);
+    assert.throws(() => idx2.addFolder(path.join(work, 'missing-dir')), { status: 400 });
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('library: searchLibraryRecords matches and ranks favourites/saved higher', () => {
+  const records = [
+    { key: 'file:a', kind: 'file', title: 'Blackbird', artist: 'The Beatles', bytes: new Uint8Array([1]), openedAt: 10 },
+    { key: 'file:b', kind: 'file', title: 'Back in Black', artist: 'AC/DC', bytes: new Uint8Array([1]), favorite: true, openedAt: 5 },
+    { key: 'file:broken', kind: 'file', title: 'Black', artist: 'Pearl Jam' }, // missing bytes, cannot open
+  ];
+  const hits = searchLibraryRecords(records, 'black');
+  assert.deepEqual(hits.map(r => r.key), ['file:a', 'file:b']); // prefix match on Blackbird outranks substring, broken dropped
+  assert.deepEqual(searchLibraryRecords(records, 'ac/dc black').map(r => r.key), ['file:b']);
+  assert.deepEqual(searchLibraryRecords(records, '   '), []);
 });
 
 // ---------- practice tools ----------

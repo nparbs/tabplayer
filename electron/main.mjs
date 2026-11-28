@@ -7,9 +7,11 @@ import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 if (process.env.TABPLAYER_USER_DATA) app.setPath('userData', process.env.TABPLAYER_USER_DATA); // tests use a scratch profile
-// Downloaded soundfonts go to the user's app data (the install folder is read-only).
+// Downloaded soundfonts, converted tabs and folder config go to the user's app data (the install folder is read-only).
 process.env.TABPLAYER_SOUNDFONT_DIR ||= path.join(app.getPath('userData'), 'soundfonts');
-const { app: server } = await import('../server.js'); // after the env var, which server.js reads on load
+process.env.TABPLAYER_CONVERTED_DIR ||= path.join(app.getPath('userData'), 'converted');
+process.env.TABPLAYER_CONFIG_DIR ||= app.getPath('userData');
+const { app: server } = await import('../server.js'); // after the env vars, which server.js reads on load
 
 // A fixed port keeps the page's origin the same between runs, so the library, favourites and settings
 // (stored per origin in the browser storage) are still there next time.
@@ -59,6 +61,14 @@ function openFiles(files) {
 ipcMain.handle('renderer-ready', () => {
   rendererReady = true;
   for (const message of pending.splice(0)) win?.webContents.send('open-file', message);
+});
+
+ipcMain.handle('pick-tab-folder', async () => {
+  const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+    title: 'Choose a folder with tabs',
+    properties: ['openDirectory'],
+  });
+  return canceled ? null : filePaths[0] || null;
 });
 
 /** Starts the server on `port`, or the next free one. Express 5 passes listen errors to the callback. */

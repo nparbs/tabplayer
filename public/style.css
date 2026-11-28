@@ -136,6 +136,21 @@ kbd { background: var(--panel-2); border: 1px solid var(--border); border-radius
 .search-msg { padding: 10px; color: var(--muted); font-size: 13px; }
 .search-msg.error { color: var(--danger); }
 .search-more { width: 100%; margin-top: 4px; }
+.search-group { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 600; padding: 6px 8px 2px; }
+.search-group:not(:first-child) { margin-top: 4px; border-top: 1px solid var(--border); padding-top: 8px; }
+.search-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; margin-top: 4px; border-top: 1px solid var(--border); }
+.search-external { color: var(--accent-2); text-decoration: none; font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-external:hover { text-decoration: underline; }
+.lib-folders { border-top: 1px solid var(--border); margin-top: 6px; padding-top: 2px; }
+.lib-folder-row { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 6px; }
+.lib-folder-row:hover { background: var(--panel-2); }
+.lib-folder-remove { background: transparent; border-color: transparent; color: var(--muted); padding: 0 5px; flex-shrink: 0; }
+.lib-folder-remove:hover { color: var(--danger); border-color: transparent; }
+.lib-converted-note { padding: 2px 6px 4px; }
+.lib-folder-actions { display: flex; gap: 6px; padding: 6px 6px 4px; }
+.lib-folder-form { display: flex; gap: 4px; padding: 4px 6px; }
+.lib-folder-form input { flex: 1; min-width: 0; font-size: 12px; padding: 2px 6px; }
+.lib-folder-error { color: var(--danger); font-size: 12px; padding: 2px 6px; }
 mark { background: color-mix(in srgb, var(--accent) 35%, transparent); color: inherit; border-radius: 2px; }
 .file-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 
