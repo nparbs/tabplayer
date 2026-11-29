@@ -63,15 +63,29 @@ export class YouTubeAudio {
       await new Promise((resolve, reject) => {
         const el = document.createElement('div');
         this.host.replaceChildren(el);
-        this.player = new YT.Player(el, {
+        let ready = false;
+        const player = new YT.Player(el, {
           videoId: video.videoId,
           width: '100%',
           height: '100%',
           playerVars: { playsinline: 1, rel: 0, modestbranding: 1, origin: location.origin },
           events: {
-            onReady: () => resolve(),
+            onReady: () => {
+              ready = true;
+              this.player = player;
+              resolve();
+            },
             onStateChange: e => this._stateChanged(e.data),
-            onError: e => { const err = new Error(youTubeError(e.data)); this.onError(err); reject(err); },
+            onError: e => {
+              const err = new Error(youTubeError(e.data));
+              if (!ready) {
+                try { player.destroy?.(); } catch {}
+                this.player = null;
+                this.host.replaceChildren();
+              }
+              this.onError(err);
+              reject(err);
+            },
           },
         });
       });

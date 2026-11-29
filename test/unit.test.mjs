@@ -787,3 +787,53 @@ test('edit: triplets, repeats and key signatures', () => {
   score = rebuild(score);
   assert.equal(beatsOf(score)[0].tupletNumerator, -1);
 });
+
+test('YouTubeAudio.start rebuilds player after a creation error', async () => {
+  const { YouTubeAudio } = await import('../public/youtube.js');
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+  let created = 0;
+  let destroyed = 0;
+  try {
+    globalThis.location = { origin: 'http://localhost' };
+    globalThis.document = { createElement: () => ({}) };
+    globalThis.window = {
+      YT: {
+        PlayerState: { PLAYING: 1, PAUSED: 2, ENDED: 0 },
+        Player: class FakePlayer {
+          constructor(_el, opts) {
+            created++;
+            this.destroy = () => { destroyed++; };
+            queueMicrotask(() => {
+              if (created === 1) opts.events.onError({ data: 101 });
+              else opts.events.onReady();
+            });
+          }
+          cueVideoById() {}
+          pauseVideo() {}
+        },
+      },
+    };
+    const host = { replaceChildren() {} };
+    const api = {
+      score: null,
+      settings: { player: { playerMode: 0, soundFont: '' } },
+      player: { output: {} },
+      stop() {},
+      updateSettings() {},
+      updateSyncPoints() {},
+    };
+    const yt = new YouTubeAudio({ PlayerMode: { EnabledExternalMedia: 2, EnabledSynthesizer: 1 } }, api, host);
+    await assert.rejects(() => yt.start({ videoId: 'bad00000001', points: [] }), /embed/);
+    assert.equal(yt.player, null);
+    assert.equal(destroyed, 1);
+    await yt.start({ videoId: 'good0000002', points: [] });
+    assert.equal(created, 2);
+    assert.ok(yt.player);
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+  }
+});

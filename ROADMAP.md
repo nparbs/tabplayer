@@ -103,5 +103,5 @@ Fixes are in the code but were not yet committed or shipped when this was writte
 
 - [x] Chords spelled with a bare `maj` ("Cmaj", "Gmaj13") matched the `m` entry first and got minor fingerings. `maj` now sits before the minor spellings in `public/chords.js`.
 - [x] Opening a file that could not be read left the tab stuck on its loading message. `loadFile` in `public/app.js` now reports the failure.
-- [ ] `public/youtube.js` `start()`: if the player errors while being created, the broken player is reused on the next start instead of being rebuilt. Low confidence that it matters.
-- [ ] `test/convert.test.mjs` calls the real Songsterr API and fails with a 403 when Songsterr blocks the request, so it is not a reliable check.
+- [x] `public/youtube.js` `start()`: if the player errors while being created, the broken player is now destroyed and `this.player` stays `null` so the next `start()` rebuilds it cleanly.
+- [x] `test/convert.test.mjs` now runs reliably offline against bundled multi-track Songsterr fixtures by default (pass `--live` or explicit song ids for live Songsterr checks).
