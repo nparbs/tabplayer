@@ -40,4 +40,5 @@ jobs:
         with:
           name: e2e-screenshots
           path: /tmp/tabplayer-e2e/
+          retention-days: 5
           if-no-files-found: ignore
